@@ -4,6 +4,7 @@
 {% endmacro %}
 {% macro badge(item) %}
 <span class="status status-{{ item.status }}">{{ statuses[item.status] }}</span>
+{% if item.status == 'paid' %}<span class="status {{ 'status-paid' if item.closed_at else 'status-awaiting' }}">{{ 'Счёт закрыт' if item.closed_at else 'Ожидает закрытия' }}</span>{% endif %}
 {% if item.due_date < today and item.status not in ('paid','rejected','cancelled') %}<span class="status status-overdue">Просрочен</span>{% endif %}
 {% endmacro %}
 {% macro invoice_table(items, empty_label='Счета не найдены') %}

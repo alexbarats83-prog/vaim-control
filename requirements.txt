@@ -10,5 +10,6 @@ httpx==0.28.1
 Pillow==12.3.0
 pypdf==6.14.2
 defusedxml==0.7.1
+openpyxl==3.1.5
 python-dotenv==1.2.2
 tzdata==2026.2

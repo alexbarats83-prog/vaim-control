@@ -17,7 +17,19 @@
       </dl>
     </section>
     <section class="panel form-panel"><h2>Документы</h2>
-      {% if documents %}<ul class="document-list">{% for doc in documents %}<li><a href="{{ url_for('invoices.download', invoice_id=item.id, document_id=doc.id) }}">{{ doc.name }}</a><small>{{ ((doc.size + 1023) // 1024) }} КБ{% if doc.payment_id %} · Оплата{% endif %}</small></li>{% endfor %}</ul>{% else %}<p class="muted">Документы пока не прикреплены.</p>{% endif %}
+      {% if documents %}
+        <ul class="document-list">
+          {% for doc in documents %}
+            <li>
+              <div>{{ doc.name }} <small>{{ ((doc.size + 1023) // 1024) }} КБ{% if doc.payment_id %} · Оплата{% endif %}</small></div>
+              <div class="tag-row">
+                {% if doc.media in preview_media %}<a href="{{ url_for('invoices.preview', invoice_id=item.id, document_id=doc.id) }}" target="_blank" rel="noopener" aria-label="Просмотреть {{ doc.name }} в новой вкладке">Просмотреть</a>{% endif %}
+                <a href="{{ url_for('invoices.download', invoice_id=item.id, document_id=doc.id) }}" aria-label="Скачать {{ doc.name }}">Скачать</a>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}<p class="muted">Документы пока не прикреплены.</p>{% endif %}
       {% if editable %}<form class="field-grid" method="post" enctype="multipart/form-data" action="{{ url_for('invoices.upload', invoice_id=item.id) }}">{{ csrf(item) }}<label>Файл PDF, XLSX, JPG или PNG до 10 МБ<input class="form-control" type="file" name="document" accept=".pdf,.xlsx,.jpg,.png" required></label><div><button class="btn btn-outline-secondary">Прикрепить</button></div></form>{% endif %}
     </section>
     <section class="panel form-panel"><h2>История оплаты</h2>
@@ -34,6 +46,22 @@
     </section>
   </div>
   <div class="detail-column">
+    {% if item.status == 'paid' %}
+    <section class="panel form-panel">
+      <h2>Закрывающие документы</h2>
+      {% if item.closed_at %}
+        <p>Наличие подтверждено {{ item.closed_at | local_time }}.</p>
+      {% elif closable %}
+        <form class="field-grid" method="post" action="{{ url_for('invoices.close', invoice_id=item.id) }}">
+          {{ csrf(item) }}
+          <label class="check-item"><input class="form-check-input" type="checkbox" name="documents_received" value="yes" required> Закрывающие документы получены</label>
+          <div><button type="submit" class="btn btn-primary">Закрыть счёт</button></div>
+        </form>
+      {% else %}
+        <p class="muted">Ожидается подтверждение наличия документов.</p>
+      {% endif %}
+    </section>
+    {% endif %}
     <section class="panel form-panel"><h2>Согласование</h2>
       {% if item.run %}
         <p class="muted">{{ item.run.route_name }} · v{{ item.run.route_revision }} · Цикл {{ item.run.number }}</p>

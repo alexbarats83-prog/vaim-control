@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .access import ACTIONS, PERMISSIONS, ROLES, STATUSES, can, responsible
-from .models import LoginSession, LoginWindow, Role, db
+from .models import Invoice, LoginSession, LoginWindow, Role, db
 from .validation import PRIORITIES, format_money, today
 
 migrate = Migrate()
@@ -110,7 +110,8 @@ def create_app(config=None):
         try:
             db.session.execute(sa.select(LoginWindow.key).limit(1))
             db.session.execute(sa.select(LoginSession.key).limit(1))
-            if db.session.get(Role, "admin") is None:
+            db.session.execute(sa.select(Invoice.closed_at).limit(1))
+            if db.session.get(Role, "admin") is None or db.session.get(Role, "closer") is None:
                 return jsonify(status="unavailable"), 503
         except sa.exc.SQLAlchemyError:
             return jsonify(status="unavailable"), 503
@@ -157,6 +158,8 @@ def create_app(config=None):
     @app.errorhandler(404)
     @app.errorhandler(409)
     @app.errorhandler(413)
+    @app.errorhandler(415)
+    @app.errorhandler(422)
     @app.errorhandler(503)
     def error(exc):
         messages = {
@@ -164,7 +167,10 @@ def create_app(config=None):
             401: "Войдите в систему, чтобы продолжить.", 403: "У вас нет прав на это действие.",
             404: "Страница или документ недоступны.",
             409: "Запись уже изменилась или такое действие выполнено. Обновите страницу.",
-            413: "Файл превышает допустимый размер.", 503: "Сервис временно недоступен.",
+            413: "Файл превышает допустимый размер.",
+            415: "Для этого формата доступно только скачивание.",
+            422: "Не удалось открыть предпросмотр таблицы. Файл можно скачать из карточки счёта.",
+            503: "Сервис временно недоступен.",
         }
         return render_template("error.html", code=exc.code, message=messages[exc.code]), exc.code
 

@@ -4,7 +4,7 @@ from datetime import date
 from flask import Blueprint, abort, g, render_template, request
 from sqlalchemy import select
 
-from .access import CLOSED, PAYABLE, can, can_approve, can_edit, require, visible
+from .access import CLOSED, PAYABLE, can, can_approve, can_close, can_edit, require, visible
 from .models import Audit, Invoice, Payment, db
 from .validation import InputError, date_value, today
 
@@ -17,7 +17,7 @@ def invoices():
 
 def tasks_for(items):
     return [item for item in items if can_edit(item, g.user) or can_approve(item, g.user)
-            or (can("pay") and item.status in PAYABLE)]
+            or (can("pay") and item.status in PAYABLE) or can_close(item, g.user)]
 
 
 def period():

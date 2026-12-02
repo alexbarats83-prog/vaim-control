@@ -1,3 +1,4 @@
+import csv
 import io
 import os
 import re
@@ -7,7 +8,9 @@ from uuid import uuid4
 
 import pytest
 from flask_migrate import upgrade
+from openpyxl import Workbook
 from PIL import Image
+from pypdf import PdfWriter
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from werkzeug.security import generate_password_hash
@@ -21,7 +24,7 @@ PASSWORD_HASH = generate_password_hash(PASSWORD)
 PEOPLE = {
     "admin": ["admin"], "author": ["initiator"], "other": ["initiator"],
     "manager": ["manager"], "outside": ["manager"], "finance": ["finance", "observer"],
-    "accountant": ["accountant"], "observer": ["observer"],
+    "accountant": ["accountant"], "closer": ["closer"], "observer": ["observer"],
 }
 
 
@@ -215,8 +218,108 @@ def test_file_validation_and_cross_invoice_access(app):
     assert other.get(path).status_code == 404
     assert other.get(download_url).status_code == 404
     assert other.get(f"{other_path}/documents/{doc_id}").status_code == 404
+    assert other.get(download_url + "/preview").status_code == 404
+    assert other.get(f"{other_path}/documents/{doc_id}/preview").status_code == 404
     assert other.post(path + "/action", data={"csrf_token": csrf(other), "revision": rev, "action": "comment"}).status_code == 404
     assert "Счёт.png" not in other.get("/").text
+
+
+@pytest.mark.parametrize(("filename", "mimetype"), [
+    ("Счёт.pdf", "application/pdf"), ("Счёт.jpg", "image/jpeg"), ("Счёт.png", "image/png"),
+])
+def test_document_preview_returns_inline_content(app, filename, mimetype):
+    author = actor(app, "author")
+    path = make_invoice(author).location
+    data = io.BytesIO()
+    if mimetype == "application/pdf":
+        pdf = PdfWriter()
+        pdf.add_blank_page(100, 100)
+        pdf.write(data)
+    else:
+        Image.new("RGB", (2, 2), "white").save(data, "JPEG" if mimetype == "image/jpeg" else "PNG")
+    original = data.getvalue()
+    data.seek(0)
+    upload = author.post(path + "/documents", data={
+        "csrf_token": csrf(author), "revision": field(card(author, path), "revision"), "document": (data, filename),
+    })
+    assert upload.status_code == 302
+    with app.app_context():
+        document_id = db.session.scalar(select(Attachment.id))
+    url = f"{path}/documents/{document_id}/preview"
+    assert url in card(author, path).text
+    assert app.test_client().get(url).location == "/login"
+    response = author.get(url)
+    assert response.status_code == 200 and response.data == original
+    assert response.mimetype == mimetype and response.headers["Content-Disposition"].startswith("inline;")
+    assert response.cache_control.no_store and response.headers["X-Content-Type-Options"] == "nosniff"
+    with app.app_context():
+        viewed = db.session.scalar(select(Audit).where(Audit.action == "previewed"))
+        assert viewed.actor.email == "author@test.invalid" and viewed.detail["file"] == filename
+
+
+def test_spreadsheet_preview_switches_sheets_and_escapes_values(app):
+    author = actor(app, "author")
+    path = make_invoice(author).location
+    workbook = Workbook()
+    workbook.active.title = "Счёт"
+    workbook.active.append(["Номер", "Сумма", "<b>Проверка</b>"])
+    workbook.active.append(["A-1", 100, "=1+1"])
+    workbook.create_sheet("Реквизиты").append(["Другой лист"])
+    hidden = workbook.create_sheet("Скрытый лист")
+    hidden.sheet_state = "hidden"
+    hidden.append(["Скрытое содержимое"])
+    data = io.BytesIO()
+    workbook.save(data)
+    data.seek(0)
+    assert author.post(path + "/documents", data={
+        "csrf_token": csrf(author), "revision": field(card(author, path), "revision"), "document": (data, "Счёт.xlsx"),
+    }).status_code == 302
+    with app.app_context():
+        document_id = db.session.scalar(select(Attachment.id))
+    url = f"{path}/documents/{document_id}/preview"
+    response = author.get(url)
+    assert response.status_code == 200 and response.mimetype == "text/html" and response.cache_control.no_store
+    assert "A-1" in response.text and "&lt;b&gt;Проверка&lt;/b&gt;" in response.text
+    assert "=1+1" not in response.text and "Скрытый лист" not in response.text
+    response = author.get(url, query_string={"sheet": 1})
+    assert response.status_code == 200 and "Другой лист" in response.text
+    assert author.get(url, query_string={"sheet": 2}).status_code == 404
+
+
+def test_only_assigned_role_can_confirm_documents_and_close_paid_invoice(app):
+    path = ready_invoice(app)
+    closer = actor(app, "closer")
+    accountant = actor(app, "accountant")
+    close_url = path + "/close"
+    confirmation = {"documents_received": "yes", "csrf_token": csrf(closer)}
+    assert closer.get(path).status_code == 404
+    assert closer.post(close_url, data=confirmation).status_code == 404
+    assert accountant.post(path + "/payments", data=payment_data(accountant, path)).status_code == 302
+    assert closer.get(path).status_code == 404
+    assert accountant.post(path + "/payments", data=payment_data(
+        accountant, path, amount="750,35", order_number="ПП-43",
+    )).status_code == 302
+
+    assert "V-001" in closer.get("/tasks").text
+    page = card(closer, path)
+    revision = field(page, "revision")
+    assert "Закрывающие документы получены" in page.text and "Ожидает закрытия" in page.text
+    assert accountant.post(close_url, data=dict(confirmation, csrf_token=csrf(accountant), revision=revision)).status_code == 403
+    assert closer.post(close_url, data={"revision": revision, "documents_received": "yes"}).status_code == 400
+    assert closer.post(close_url, data={"csrf_token": confirmation["csrf_token"], "revision": revision}).status_code == 400
+    assert closer.post(close_url, data=dict(confirmation, revision=int(revision) - 1)).status_code == 409
+    assert closer.post(close_url, data=dict(confirmation, revision=revision)).status_code == 302
+    assert closer.post(close_url, data=dict(confirmation, revision=revision)).status_code == 409
+    assert "V-001" not in closer.get("/tasks").text
+    assert "V-001" in closer.get("/invoices/?view=paid").text
+    page = card(closer, path)
+    assert "Наличие подтверждено" in page.text and "Счёт закрыт" in page.text
+    assert "Закрыть счёт" not in page.text
+    with app.app_context():
+        invoice = db.session.scalar(select(Invoice))
+        assert invoice.status == "paid" and invoice.paid == invoice.amount and invoice.closed_at is not None
+        events = db.session.scalars(select(Audit).where(Audit.action == "closed")).all()
+        assert len(events) == 1 and events[0].invoice_id == invoice.id and events[0].actor.email == "closer@test.invalid"
 
 
 def test_order_permissions_and_route_snapshot(app):
@@ -467,3 +570,59 @@ def test_untrusted_text_is_escaped_and_search_is_literal(app):
     assert "№ OTHER" not in author.get("/invoices/", query_string={"q": "OTHER"}).text
     assert author.post(path + "/action", data={"action": "submit", "revision": 1}).status_code == 400
     assert amount_paid(app, path) == ("draft", 0)
+
+
+def test_invoice_csv_uses_registry_filters_and_visibility_across_pages(app):
+    url = "/invoices/export.csv"
+    guest = app.test_client()
+    assert guest.get(url).location == "/login"
+
+    author = actor(app, "author")
+    for index in range(26):
+        assert make_invoice(author, number=f"Реестр%{index:02}").status_code == 302
+    assert make_invoice(author, number="Реестр-исключён").status_code == 302
+    other = actor(app, "other")
+    assert make_invoice(other, number="Реестр%чужой").status_code == 302
+
+    filters = {"q": "Реестр%", "status": "draft", "page": 2}
+    page = author.get("/invoices/", query_string=filters)
+    assert b'formaction="/invoices/export.csv"' in page.data
+    assert "№ Реестр%00" in page.text and "№ Реестр%25" not in page.text
+
+    response = author.get(url, query_string=filters)
+    assert response.status_code == 200
+    assert response.mimetype == "text/csv"
+    assert response.headers["Content-Disposition"] == "attachment; filename=vaim-invoices.csv"
+    assert response.cache_control.no_store
+    assert response.data.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.DictReader(io.StringIO(response.data.decode("utf-8-sig")), delimiter=";"))
+    assert [row["Номер счёта"] for row in rows] == [f"Реестр%{index:02}" for index in reversed(range(26))]
+    assert {row["Статус"] for row in rows} == {"Черновик"}
+
+    for params in ({"status": "paid"}, {"view": "review"}):
+        response = author.get(url, query_string=params)
+        assert response.status_code == 200
+        assert len(response.data.decode("utf-8-sig").splitlines()) == 1
+    assert author.get(url, query_string={"view": "pay"}).status_code == 403
+    assert author.get(url, query_string={"view": "unknown"}).status_code == 404
+
+
+def test_invoice_csv_exports_exact_amounts_and_safe_text(app):
+    author = actor(app, "author")
+    number = '＝1;"2"'
+    path = make_invoice(author, number=number, currency="USD").location
+    assert action(author, path, "submit").status_code == 302
+    assert action(actor(app, "manager"), path, "approve").status_code == 302
+    assert action(actor(app, "finance"), path, "approve").status_code == 302
+    accountant = actor(app, "accountant")
+    assert accountant.post(path + "/payments", data=payment_data(accountant, path)).status_code == 302
+
+    response = accountant.get("/invoices/export.csv", query_string={"view": "pay", "q": "Контрагент"})
+    assert response.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(response.data.decode("utf-8-sig")), delimiter=";"))
+    assert rows == [{
+        "Номер счёта": "'" + number, "Дата счёта": "2025-01-01", "Контрагент": "Контрагент",
+        "Юрлицо": "ООО ВАИМ", "Подразделение": "ИТ", "Срок оплаты": "2025-01-31",
+        "Статус": "Частично оплачен", "Валюта": "USD", "Сумма": "1000,50", "НДС": "100,00",
+        "Оплачено": "250,15", "Остаток": "750,35",
+    }]

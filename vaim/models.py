@@ -80,6 +80,7 @@ class Invoice(db.Model):
     route_id = db.Column(db.Integer, db.ForeignKey("routes.id"), nullable=False)
     status = db.Column(db.String(24), nullable=False, default="draft", index=True)
     paid = db.Column(db.BigInteger, nullable=False, default=0)
+    closed_at = db.Column(db.DateTime(timezone=True))
     revision = db.Column(db.Integer, nullable=False, default=1)
     round = db.Column(db.Integer, nullable=False, default=0)
     current_step = db.Column(db.Integer, nullable=False, default=0)

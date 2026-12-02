@@ -1,15 +1,18 @@
-from io import BytesIO
+import csv
+from io import BytesIO, StringIO
 from unicodedata import normalize
 from uuid import UUID, uuid4
 
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, send_file, url_for
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
+from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.exc import StaleDataError
 
 from . import storage
-from .access import PAYABLE, STATUSES, can, can_approve, can_edit, eligible_approver, event, require, visible
-from .models import ApprovalRun, Attachment, Audit, Counterparty, Invoice, Payment, Route, User, db
+from .access import PAYABLE, STATUSES, can, can_approve, can_close, can_edit, eligible_approver, event, require, visible
+from .models import ApprovalRun, Attachment, Audit, Counterparty, Invoice, Payment, Route, User, db, utc_now
+from .spreadsheet import SpreadsheetError, read_sheet
 from .validation import CURRENCIES, PRIORITIES, InputError, choice, date_value, integer, money, text, today
 
 bp = Blueprint("invoices", __name__, url_prefix="/invoices")
@@ -102,10 +105,7 @@ def invoice_fields(department):
     )
 
 
-@bp.get("/")
-@require()
-def listing():
-    view = request.args.get("view", "all")
+def invoice_query(view):
     if view not in VIEWS:
         abort(404)
     if view == "pay" and not (can("pay") or can("view_all")):
@@ -122,11 +122,57 @@ def listing():
         stmt = stmt.where(Invoice.number.icontains(query, autoescape=True) | Invoice.counterparty.has(
             Counterparty.name.icontains(query, autoescape=True)
         ))
-    items = [item for item in db.session.scalars(stmt) if visible(item, g.user)]
+    return stmt
+
+
+def visible_invoices(stmt):
+    return (item for item in db.session.scalars(stmt) if visible(item, g.user))
+
+
+@bp.get("/")
+@require()
+def listing():
+    view = request.args.get("view", "all")
+    items = list(visible_invoices(invoice_query(view)))
     page = request.args.get("page", 1, type=int)
     page = max(1, min(page, (len(items) + 24) // 25 or 1))
     return render_template("invoices.html", items=items[(page - 1) * 25:page * 25], count=len(items),
                            title=VIEWS[view], page=page, view=view)
+
+
+def csv_text(value):
+    # Keep user-entered values from being interpreted as spreadsheet formulas.
+    normalized = normalize("NFKC", value)
+    if normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def csv_amount(value):
+    whole, fraction = divmod(value, 100)
+    return f"{whole},{fraction:02d}"
+
+
+@bp.get("/export.csv")
+@require()
+def export_csv():
+    view = request.args.get("view", "all")
+    stmt = invoice_query(view).options(joinedload(Invoice.counterparty)).execution_options(yield_per=250)
+    output = StringIO(newline="")
+    writer = csv.writer(output, delimiter=";")
+    writer.writerow([
+        "Номер счёта", "Дата счёта", "Контрагент", "Юрлицо", "Подразделение", "Срок оплаты",
+        "Статус", "Валюта", "Сумма", "НДС", "Оплачено", "Остаток",
+    ])
+    for item in visible_invoices(stmt):
+        writer.writerow([
+            csv_text(item.number), item.invoice_date.isoformat(), csv_text(item.counterparty.name),
+            csv_text(item.entity), csv_text(item.department), item.due_date.isoformat(),
+            STATUSES[item.status], item.currency, csv_amount(item.amount), csv_amount(item.vat),
+            csv_amount(item.paid), csv_amount(item.amount - item.paid),
+        ])
+    return send_file(BytesIO(output.getvalue().encode("utf-8-sig")), mimetype="text/csv; charset=utf-8",
+                     as_attachment=True, download_name="vaim-invoices.csv")
 
 
 @bp.route("/new", defaults={"invoice_id": None}, methods=["GET", "POST"])
@@ -169,7 +215,8 @@ def detail(invoice_id):
     item = get_invoice(invoice_id)
     return render_template(
         "invoice.html", item=item, editable=can_edit(item, g.user), approvable=can_approve(item, g.user),
-        payable=can("pay") and item.status in PAYABLE, payment_token=str(uuid4()),
+        payable=can("pay") and item.status in PAYABLE, closable=can_close(item, g.user), payment_token=str(uuid4()),
+        preview_media=storage.MEDIA.values(),
         history=db.session.scalars(select(Audit).where(Audit.invoice_id == item.id).order_by(Audit.id.desc())).all(),
         payments=db.session.scalars(select(Payment).where(Payment.invoice_id == item.id).order_by(Payment.id)).all(),
         documents=db.session.scalars(select(Attachment).where(Attachment.invoice_id == item.id).order_by(Attachment.id)).all(),
@@ -262,6 +309,20 @@ def pay(invoice_id):
     return mutate(invoice_id, operation)
 
 
+@bp.post("/<int:invoice_id>/close")
+@require("close")
+def close(invoice_id):
+    def operation(item, _stored):
+        if not can_close(item, g.user):
+            abort(409)
+        if request.form.get("documents_received") != "yes":
+            abort(400)
+        lock(item)
+        item.closed_at = utc_now()
+        event("closed", item)
+    return mutate(invoice_id, operation)
+
+
 @bp.post("/<int:invoice_id>/documents")
 @require("create")
 def upload(invoice_id):
@@ -273,17 +334,50 @@ def upload(invoice_id):
     return mutate(invoice_id, operation)
 
 
-@bp.get("/<int:invoice_id>/documents/<int:document_id>")
-@require()
-def download(invoice_id, document_id):
+def get_document(invoice_id, document_id):
     item = get_invoice(invoice_id)
     document = db.get_or_404(Attachment, document_id)
     if document.invoice_id != item.id:
         abort(404)
+    return item, document
+
+
+def document_bytes(document):
     try:
-        data = storage.get(document.key)
+        return storage.get(document.key)
     except storage.StorageError:
         abort(503)
+
+
+@bp.get("/<int:invoice_id>/documents/<int:document_id>")
+@require()
+def download(invoice_id, document_id):
+    item, document = get_document(invoice_id, document_id)
+    data = document_bytes(document)
     event("downloaded", item, file=document.name)
     db.session.commit()
     return send_file(BytesIO(data), mimetype=document.media, as_attachment=True, download_name=document.name)
+
+
+@bp.get("/<int:invoice_id>/documents/<int:document_id>/preview")
+@require()
+def preview(invoice_id, document_id):
+    item, document = get_document(invoice_id, document_id)
+    if document.media not in storage.MEDIA.values():
+        abort(415)
+    data = document_bytes(document)
+    if document.media == storage.MEDIA[".xlsx"]:
+        sheet = request.args.get("sheet", 0, type=int)
+        try:
+            sheets, rows = read_sheet(data, sheet)
+        except SpreadsheetError:
+            abort(422)
+        if not 0 <= sheet < len(sheets):
+            abort(404)
+        response = render_template("spreadsheet.html", item=item, document=document, sheet=sheet, sheets=sheets, rows=rows)
+    else:
+        response = send_file(BytesIO(data), mimetype=document.media, download_name=document.name)
+    if request.method == "GET":
+        event("previewed", item, file=document.name)
+        db.session.commit()
+    return response

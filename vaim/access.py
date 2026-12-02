@@ -12,6 +12,7 @@ ROLES = {
     "finance": ("Финансовый контролёр", {"approve", "view_all", "reports", "directory", "comment"}),
     "director": ("Директор", {"approve", "view_all", "reports", "comment"}),
     "accountant": ("Бухгалтер", {"approve", "pay", "view_all", "reports", "directory", "comment"}),
+    "closer": ("Ответственный за закрытие счетов", {"close"}),
     "observer": ("Наблюдатель", {"view_all", "reports"}),
 }
 PERMISSIONS = {
@@ -19,6 +20,7 @@ PERMISSIONS = {
     "reports": "Отчёты", "directory": "Контрагенты", "create": "Создание счетов",
     "approve": "Согласование по назначению", "pay": "Регистрация оплаты",
     "comment": "Комментарии к доступным счетам",
+    "close": "Подтверждение закрывающих документов и закрытие оплаченных счетов",
 }
 STATUSES = {
     "draft": "Черновик", "review": "На согласовании", "returned": "На доработке",
@@ -35,7 +37,8 @@ ACTIONS = {
     "approve": "Этап согласован", "reject": "Счёт отклонён", "return": "Возвращён на доработку",
     "approved": "Счёт согласован", "awaiting": "Передан на оплату", "comment": "Добавлен комментарий",
     "payment": "Зарегистрирован платёж", "cancelled": "Счёт отменён", "uploaded": "Загружен документ",
-    "downloaded": "Документ скачан",
+    "downloaded": "Документ скачан", "previewed": "Документ открыт для просмотра",
+    "closed": "Закрывающие документы подтверждены, счёт закрыт",
 }
 
 
@@ -70,6 +73,7 @@ def visible(invoice, user):
     return (
         invoice.initiator_id == user.id
         or can("view_all", user)
+        or (invoice.status == "paid" and can("close", user))
         or any(assigned(step, user, invoice.department) for run in invoice.runs for step in run.steps)
         or (invoice.round > 0 and db.session.scalar(
             select(Audit.id).where(
@@ -95,6 +99,10 @@ def can_approve(invoice, user):
     return invoice.status == "review" and eligible_approver(invoice.run.steps[invoice.current_step], invoice, user)
 
 
+def can_close(invoice, user):
+    return invoice.status == "paid" and invoice.closed_at is None and can("close", user)
+
+
 def responsible(invoice):
     if invoice.status == "review":
         step = invoice.run.steps[invoice.current_step]
@@ -104,6 +112,8 @@ def responsible(invoice):
         return ROLES[step["role"]][0]
     if invoice.status in PAYABLE:
         return ROLES["accountant"][0]
+    if invoice.status == "paid" and invoice.closed_at is None:
+        return ROLES["closer"][0]
     return invoice.initiator.name if invoice.status in {"draft", "returned"} else "—"
 
 

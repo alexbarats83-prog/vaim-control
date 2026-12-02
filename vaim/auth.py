@@ -174,7 +174,7 @@ def register_commands(app):
         demo_names = {
             "admin": "Елена Орлова", "initiator": "Антон Крылов", "manager": "Ирина Волкова",
             "finance": "Виктор Соколов", "director": "Мария Лебедева",
-            "accountant": "Ольга Мельникова", "observer": "Павел Смирнов",
+            "accountant": "Ольга Мельникова", "closer": "Наталья Соколова", "observer": "Павел Смирнов",
         }
         for key, name in demo_names.items():
             role = db.session.get(Role, key)

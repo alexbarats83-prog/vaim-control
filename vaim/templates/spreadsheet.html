@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block title %}{{ document.name }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <a class="breadcrumb-label" href="{{ url_for('invoices.detail', invoice_id=item.id) }}">← Счёт № {{ item.number }}</a>
+    <h1 class="text-break">{{ document.name }}</h1>
+  </div>
+  <a class="btn btn-outline-secondary" href="{{ url_for('invoices.download', invoice_id=item.id, document_id=document.id) }}">Скачать оригинал</a>
+</div>
+<section class="panel form-panel">
+  <form method="get" class="period">
+    <label>Лист<select name="sheet" class="form-select">
+      {% for name in sheets %}<option value="{{ loop.index0 }}" {% if loop.index0 == sheet %}selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select></label>
+    <button type="submit" class="btn btn-outline-secondary">Открыть лист</button>
+  </form>
+  <p class="muted">Показано до 100 строк и 30 столбцов. Длинные ячейки сокращены. Для формул показаны сохранённые значения.</p>
+  {% if rows %}
+    <div class="table-responsive"><table class="table records" aria-label="Лист {{ sheets[sheet] }}"><tbody>
+      {% for row in rows %}
+        <tr><th scope="row">{{ loop.index }}</th>{% for value in row %}<td class="preserve text-break">{{ value }}</td>{% endfor %}</tr>
+      {% endfor %}
+    </tbody></table></div>
+  {% else %}<p class="muted">Лист пуст.</p>{% endif %}
+</section>
+{% endblock %}

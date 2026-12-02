@@ -10,6 +10,7 @@
     <label>Поиск<input name="q" class="form-control" value="{{ request.args.get('q', '') }}" placeholder="Номер счёта или контрагент" maxlength="80"></label>
     {% if view == 'all' %}<label>Статус<select class="form-select" name="status"><option value="">Все статусы</option>{% for key, label in statuses.items() %}<option value="{{ key }}" {{ 'selected' if request.args.get('status') == key }}>{{ label }}</option>{% endfor %}</select></label>{% endif %}
     <button type="submit" class="btn btn-outline-secondary">Найти</button>
+    <button type="submit" class="btn btn-outline-secondary" formaction="{{ url_for('invoices.export_csv') }}">Скачать CSV</button>
   </form>
   {{ invoice_table(items) }}
   {% if count > 25 %}<div class="pagination-row">

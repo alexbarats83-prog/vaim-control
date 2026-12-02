@@ -70,9 +70,9 @@ Free подходит для пилота и демонстрации. Серв�
 ## Docker
 
 ```bash
-docker build -t vaim-control:0.1.2 .
-docker run --rm --env-file /secure/path/vaim.env vaim-control:0.1.2 flask --app vaim db upgrade
-docker run --rm --env-file /secure/path/vaim.env -p 8000:8000 vaim-control:0.1.2
+docker build -t vaim-control:0.1.3 .
+docker run --rm --env-file /secure/path/vaim.env vaim-control:0.1.3 flask --app vaim db upgrade
+docker run --rm --env-file /secure/path/vaim.env -p 8000:8000 vaim-control:0.1.3
 ```
 
-В промышленном режиме поставьте контейнер за HTTPS-прокси. Задавайте `TRUST_PROXY_HOPS=1` только когда перед Gunicorn ровно один доверенный прокси, который дополняет заголовки адреса и HTTPS. Если сборка идёт через корпоративный TLS-прокси, передайте доверенную цепочку через BuildKit: `docker build --secret id=pip_ca,src=/path/to/ca-bundle.crt -t vaim-control:0.1.2 .`.
+В промышленном режиме поставьте контейнер за HTTPS-прокси. Задавайте `TRUST_PROXY_HOPS=1` только когда перед Gunicorn ровно один доверенный прокси, который дополняет заголовки адреса и HTTPS. Если сборка идёт через корпоративный TLS-прокси, передайте доверенную цепочку через BuildKit: `docker build --secret id=pip_ca,src=/path/to/ca-bundle.crt -t vaim-control:0.1.3 .`.
